@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>短链后台</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;background:#f5f6f8;color:#1b1f24}
+.wrap{max-width:720px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:20px;margin:0 0 4px}
+.sub{color:#6b7280;font-size:13px}
+.card{background:#fff;border-radius:14px;padding:16px;margin-bottom:14px;box-shadow:0 1px 3px rgba(0,0,0,.06)}
+label{display:block;font-size:13px;color:#374151;margin:12px 0 6px}
+input{width:100%;padding:11px 12px;border:1px solid #dfe3e8;border-radius:10px;font-size:15px;outline:none}
+input:focus{border-color:#2563eb}
+button{border:0;border-radius:10px;padding:11px 16px;font-size:15px;cursor:pointer;background:#2563eb;color:#fff}
+button.ghost{background:#eff2f6;color:#1b1f24}
+.row{display:flex;gap:10px;margin-top:14px;flex-wrap:wrap}
+.msg{margin-top:12px;font-size:14px;word-break:break-all}
+.ok{color:#0f7b3f}.err{color:#c0392b}
+.item{padding:12px 0;border-bottom:1px solid #f0f2f5;font-size:14px}
+.code{font-weight:600;color:#2563eb;word-break:break-all}
+.target{color:#6b7280;font-size:13px;margin:4px 0 8px;word-break:break-all}
+.mini{padding:7px 12px;font-size:13px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>短链后台</h1>
+  <div class="sub">长网址 → 短码，访问短码直接 301 跳转</div>
+
+  <div class="card">
+    <label>管理密钥</label>
+    <input id="token" type="password" placeholder="已设置的 ADMIN_TOKEN" />
+    <div class="row"><button id="load" class="ghost">读取已有短链</button></div>
+  </div>
+
+  <div class="card">
+    <label>目标网址</label>
+    <input id="url" type="url" placeholder="https://example.com/很长很长的路径" />
+    <label>自定义短码（留空自动生成）</label>
+    <input id="code" type="text" placeholder="例如 promo" />
+    <div class="row"><button id="create">生成短链</button></div>
+    <div id="msg" class="msg"></div>
+  </div>
+
+  <div class="card"><div id="list" class="sub">还没有读取数据</div></div>
+</div>
+<script>
+var $ = function (id) { return document.getElementById(id); };
+var msg = $('msg');
+function token() { return $('token').value.trim(); }
+function say(text, ok) { msg.className = 'msg ' + (ok ? 'ok' : 'err'); msg.textContent = text; }
+function saveToken() { try { localStorage.setItem('shortlink_admin_token', token()); } catch (e) {} }
+try { var saved = localStorage.getItem('shortlink_admin_token'); if (saved) $('token').value = saved; } catch (e) {}
+async function api(path, options) {
+  var res = await fetch(path, Object.assign({ headers: { 'Content-Type': 'application/json', 'x-admin-token': token() } }, options || {}));
+  var data = await res.json().catch(function () { return { error: '返回解析失败' }; });
+  if (!res.ok) throw new Error(data.error || ('请求失败 ' + res.status));
+  return data;
+}
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, function (ch) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+  });
+}
+async function render() {
+  var box = $('list');
+  try {
+    var data = await api('/api/admin');
+    var entries = Object.entries(data.links || {}).sort(function (a, b) {
+      return (b[1].created_at || '').localeCompare(a[1].created_at || '');
+    });
+    if (!entries.length) { box.className = 'sub'; box.textContent = '还没有短链，先在上方生成一条'; return; }
+    box.className = '';
+    box.innerHTML = entries.map(function (pair) {
+      var code = pair[0];
+      var item = pair[1];
+      var shortUrl = location.origin + '/' + code;
+      return '<div class="item"><div class="code">' + code + '</div>' +
+        '<div class="target">' + escapeHtml(item.url) + '</div>' +
+        '<div class="row" style="margin-top:0">' +
+        '<button class="ghost mini" data-copy="' + shortUrl + '">复制短链</button>' +
+        '<button class="ghost mini" data-open="' + shortUrl + '">打开测试</button>' +
+        '<button class="ghost mini" data-del="' + code + '">删除</button></div></div>';
+    }).join('');
+  } catch (err) { box.className = 'sub'; box.textContent = err.message; }
+}
+$('load').addEventListener('click', function () { saveToken(); render(); });
+$('create').addEventListener('click', async function () {
+  var url = $('url').value.trim();
+  if (!url) { say('先填目标网址', false); return; }
+  saveToken();
+  this.disabled = true;
+  try {
+    var data = await api('/api/admin', { method: 'POST', body: JSON.stringify({ url: url, code: $('code').value.trim() }) });
+    say('已生成：' + location.origin + '/' + data.code, true);
+    $('url').value = ''; $('code').value = '';
+    render();
+  } catch (err) { say(err.message, false); } finally { this.disabled = false; }
+});
+$('list').addEventListener('click', async function (event) {
+  var target = event.target;
+  if (!(target instanceof HTMLButtonElement)) return;
+  var copyValue = target.getAttribute('data-copy');
+  var openValue = target.getAttribute('data-open');
+  var delCode = target.getAttribute('data-del');
+  if (copyValue) {
+    try { await navigator.clipboard.writeText(copyValue); say('已复制：' + copyValue, true); }
+    catch (e) { say('复制失败，长按手动选取：' + copyValue, false); }
+    return;
+  }
+  if (openValue) { window.open(openValue, '_blank'); return; }
+  if (delCode) {
+    try { await api('/api/admin?code=' + encodeURIComponent(delCode), { method: 'DELETE' }); say('已删除 ' + delCode, true); render(); }
+    catch (err) { say(err.message, false); }
+  }
+});
+if (token()) render();
+</script>
+</body>
+</html>
